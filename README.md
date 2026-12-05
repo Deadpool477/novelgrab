@@ -1,109 +1,84 @@
-# 📚 NovelGrab
+# NovelGrab
 
-**Paste one chapter link. Get the whole story, saved on your phone and ready to read offline.**
-
-NovelGrab is a small Android app that follows the "Next chapter" links on web novel and manga/manhwa/manhua sites and saves every page for offline reading. No accounts, no ads, no clutter: one box, one button.
+NovelGrab downloads multi-chapter text webnovels, visual novels, and manga/manhwa chapters from a single starting chapter URL, skips missing chapters, cleans up ads and clutter, and lets you read offline on **PC** and **Android**.
 
 ---
 
-## ✨ Features
+## Features
 
-- **One-tap flow** – paste the first chapter URL, press **Start download**, done.
-- **Works on many sites** – finds the next page from `rel="next"` tags, "Next" buttons and arrows (›, »), chapter numbers in the URL (`chapter-18`, `_1.html`, `Chapter-1-Title/13452180/`), and links hidden in page scripts. It falls back to guessing the next URL.
-- **Smart stopping** – ends when there is no next link, never loops back to old pages, ignores "Prev" and disabled buttons, and stays on the same website.
-- **Manga-ready images** – handles lazy-loaded images, images inside `<noscript>`, and image lists hidden in JavaScript. Images are saved *inside* each file, so chapters work with no internet.
-- **Live progress** – progress bar, chapter list and a log while it runs.
-- **Chapter limit** – download everything, or just the next 10, 50, 100…
-- **Fast but polite** – chapters are found one by one, while images are processed in parallel (1, 5, 10 or 15 at once) with an adjustable delay between pages.
-- **Read inside the app** – tap a finished chapter to open it, with Prev / Next buttons.
-- **Clean reader mode** – removes site scripts and (optionally) site styling for distraction-free reading.
-- **Your files, your phone** – everything is saved as normal `.html` files you can open anywhere.
+* **Single-link start:** Paste the URL of the first chapter and NovelGrab follows chapters automatically via Table of Contents (TOC) links, chapter lists, or Next-chapter links/scripts.
+* **Missing-chapter & redirect handling:** Skips missing/404 pages, non-sequential ID gaps, and index/TOC redirects without stopping the download.
+* **Smart character encoding & translation:** Automatically detects and decodes encodings including UTF-8, GB2312/GBK/GB18030, Big5, Shift-JIS, and EUC-KR before translating or saving, with optional post-decode Google Translate support.
+* **Visual novel & manga support:** Extracts lazy-loaded images (`data-src`, `data-original`, `srcset`, etc.), reader containers, and script-embedded image lists (including base64-encoded arrays), filters ads/trackers/avatars, and optionally embeds images for offline reading.
+* **Full download controls & exports:** Configurable page limit, parallel workers, delay between pages, Start/Pause/Resume/Stop controls, `index.html`, ZIP bundles, EPUB export (PC), and offline phone reading.
 
-## 📥 Install (for readers)
+---
 
-1. Open this repository's **Releases** page on your phone and download the latest `app-debug.apk`.
-2. Tap the file. If Android asks, allow **Install unknown apps** for your browser or Files app (one time).
-3. Open **NovelGrab**.
+## Repository Structure
 
-> Android may show a Play Protect warning for apps installed outside the Play Store. That is normal for sideloaded apps.
-
-## 🚀 How to use
-
-1. Open the first chapter of a story in your browser and copy its link.
-2. Paste it into NovelGrab.
-3. *(Optional)* Enter how many chapters you want. Leave empty for all.
-4. Tap **Start download** and keep the app open until it finishes.
-5. Tap any chapter in the list to read it, or open **Documents/NovelGrab/** in your Files app.
-
-Saved files look like this:
-
-```
-Documents/NovelGrab/<site>_<date-time>/
-  001_Chapter_1.html
-  002_Chapter_2.html
-  ...
-  index.html        <- a simple table of contents
+```text
+.
+├── novelgrab.py                # Standalone PC downloader (local web UI + optional .exe)
+├── www/
+│   └── index.html              # Capacitor web UI & built-in offline reader
+├── native/
+│   ├── BgPlugin.java           # Capacitor plugin for background downloads & notifications
+│   ├── BgService.java          # Android foreground service with wake/Wi-Fi locks
+│   └── MainActivity.java       # Capacitor MainActivity registering BgPlugin
+├── .github/
+│   └── workflows/
+│       └── build.yml           # GitHub Actions workflow to build the Android APK
+├── capacitor.config.json       # Capacitor project configuration
+└── package.json                # Node/Capacitor dependencies
 ```
 
-### Advanced options
+---
 
-| Option | What it does |
-|---|---|
-| Chapters processed at once | How many pages are saved in parallel (default 5) |
-| Delay between chapters | Pause between requests, default 0.5 s. Raise it if a site blocks you |
-| Images | Save inside the file (offline), keep links only, or skip images |
-| Page style | Clean reader, or the original site style |
+## PC Version (`novelgrab.py`)
 
-## 🛠 Build the APK yourself (no installs needed)
+### When to Use It
+Use the PC version for fast batch downloads, desktop browser reading, optional `curl_cffi` browser impersonation for Cloudflare/protected sites, EPUB export, or building a standalone `.exe`.
 
-You only need a free GitHub account.
+### How to Run
+1. Open a terminal in the repository folder and run:
+   ```bash
+   python novelgrab.py
+   ```
+   *(Optional, recommended for Cloudflare/protected sites: `pip install curl_cffi`)*
+2. Your browser will open `http://127.0.0.1:8765`.
+3. Paste the **First chapter / page URL**, adjust settings (page limit, parallel workers, delay, images, content/CSS mode, translation), and click **Start**.
+4. Use **Pause**, **Continue**, or **Stop** at any time. When finished, click **Download ZIP**, **Download Single HTML (Phone)**, or **Download EPUB**.
 
-1. Create a new repository and upload **all files from this project**, including the hidden `.github` folder. If `.github` is missing, use **Add file → Create new file**, name it `.github/workflows/build.yml` and paste the file contents.
-2. Open the **Actions** tab. The **Build APK** workflow runs automatically after each upload, or press **Run workflow**.
-3. After about 5–8 minutes, download `app-debug.apk` from the **Releases** page (or from the workflow run's *Artifacts*).
-
-Building locally instead: install Node 20 and JDK 17, then run
-`npm install`, `npx cap add android`, `npx cap sync android` and `cd android && ./gradlew assembleDebug`.
-The workflow also adds a few Android settings (storage permission for old phones, plain-HTTP support), so copy the `sed` lines from `.github/workflows/build.yml` if you build by hand.
-
-## 🧩 How it works
-
-- A Capacitor app (HTML + JavaScript in a native Android shell).
-- Pages are fetched with Capacitor's native HTTP, which is not limited by browser CORS rules.
-- The next link is chosen by scoring candidates: `rel=next` > the same URL pattern with chapter number +1 > "Next" text or class names > links in scripts > a guessed URL.
-- Each page is cleaned (scripts removed), its images are downloaded and embedded as base64, and the result is saved with the Capacitor Filesystem plugin.
-
-Project layout:
-
+### Optional: Build a Standalone Windows `.exe`
+```bash
+pip install pyinstaller
+pyinstaller --onefile novelgrab.py
 ```
-www/index.html                 the whole app (UI + crawler)
-capacitor.config.json          app name and settings
-package.json                   dependencies
-.github/workflows/build.yml    builds the APK in the cloud
-```
+The compiled executable will be created in the `dist/` folder.
 
-## ❓ Troubleshooting
+---
 
-| Problem | Try this |
-|---|---|
-| Stops after the first chapter | The site may use a non-standard next button. Open an issue with the link |
-| Images missing or `FAILED` | Lower "Chapters processed at once" to 1–3, raise the delay to 1–2 s, or set Images to "Keep links only" |
-| Chapter looks empty | The site builds pages with JavaScript only, which this app cannot run |
-| "HTTP 403" | The site blocks automated downloads (e.g. Cloudflare protection) |
-| Download pauses | Keep the app open and the screen on. Android pauses background apps |
-| Cannot find the files | Look in **Documents → NovelGrab** in your Files app |
-| APK will not install | Allow "Install unknown apps" for the app you opened it from |
+## Android Version (Capacitor App)
 
-## ⚠️ Limitations
+### When to Use It
+Use the Android app to download and read chapters directly on your phone, keep downloads running in the background via an Android foreground notification service, and reopen saved novels from **My downloads** (`Documents/NovelGrab/`).
 
-- Debug-signed APK: fine for personal use, not for the Play Store.
-- Very large manga chapters can be slow and use a lot of storage on low-memory phones.
-- Some sites cannot be downloaded at all because of login walls, anti-bot checks or JavaScript-only reading.
+### How to Build the APK via GitHub Actions
+1. Push your updates to `main` or `master` (or run **Build APK** manually from the **Actions** tab on GitHub).
+2. The workflow installs Node and Java dependencies, adds/syncs the Capacitor Android project, patches `AndroidManifest.xml`, copies `native/*.java` into `android/app/src/main/java/com/novelgrab/app/`, and runs `./gradlew assembleDebug`.
+3. Download `app-debug.apk` from the workflow **Artifacts** or GitHub **Releases** and install it on your Android device.
 
-## ⚖️ Responsible use
+### How to Use on Android
+1. Open **NovelGrab** on your phone and paste the first chapter URL.
+2. Tap **Start**—the foreground service (`BgService`) keeps downloads alive while saving chapters to `Documents/NovelGrab/<folder>/`.
+3. Tap any downloaded chapter row to read in the built-in viewer, or tap **My downloads** to reopen previously saved novels.
 
-NovelGrab is for **personal offline reading**. Respect each website's terms of use and the rights of authors and translators. Support creators when you can, don't redistribute downloaded content, and keep the delay setting polite so you don't overload small sites.
+---
 
-## 📄 License
+## Reading PC Downloads on Your Phone
 
-Add the license of your choice (for example MIT) as a `LICENSE` file.
+If you download chapters on your PC and transfer the folder to your phone:
+
+* **Use `000_FOLDER_READER.html`:** Android file managers open individual `.html` files via `content://` URIs, which blocks relative links between separate chapter files. Open the lightweight `000_FOLDER_READER.html` in Chrome/Edge/Firefox, tap **Select Chapter Files in This Folder**, select all chapter `.html` files in that folder, and read offline one chapter at a time with Prev/Next navigation.
+* **Use EPUB:** Click **Download EPUB** on PC and open the `.epub` file in Apple Books (iOS) or ReadEra / Moon+ Reader / Lithium (Android).
+* **Local HTTP Server (Android):** Alternatively, serve your transferred folder locally using an Android local HTTP server app (such as Simple HTTP Server or MiXplorer) and open `http://127.0.0.1:<port>/index.html` in your mobile browser.
