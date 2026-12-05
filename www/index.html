@@ -10,7 +10,7 @@ input,select,button{font:inherit;padding:12px 14px;border-radius:12px;border:1px
 input:focus,select:focus{border-color:var(--ac);box-shadow:0 0 0 3px rgba(139,147,255,.2)}
 button{background:var(--ac);color:var(--on);border:0;font-weight:700;cursor:pointer;transition:.15s}button:hover{filter:brightness(1.08)}button:active{transform:scale(.98)}
 button.p{background:var(--s2);color:var(--ac);border:1px solid var(--ac)}button.s{background:transparent;color:var(--er);border:1px solid var(--er)}button.g{background:var(--s2);color:var(--tx);border:1px solid var(--bd)}
-[hidden]{display:none!important}.row{display:flex;gap:10px;margin-top:14px}
+[hidden]{display:none!important}.row{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
 label{font-size:12px;letter-spacing:.4px;text-transform:uppercase;color:var(--mu);display:block;margin:12px 0 5px}#aw{text-transform:none;letter-spacing:0;font-size:13px;margin-top:14px}#aw input{width:auto}
 details{margin-top:12px;color:var(--mu)}summary{cursor:pointer;color:var(--ac)}small{color:var(--mu)}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0 12px}
@@ -32,6 +32,7 @@ pre{background:#0A0B1A;border:1px solid var(--bd);padding:10px;border-radius:12p
 <div><label>Pages processed at once</label><select id=workers><option>1<option selected>5<option>10<option>15</select></div>
 <div><label>Images</label><select id=images><option value=embed>Embed (works offline)<option value=links>Keep links<option value=skip>Skip</select></div>
 <div><label>Page style</label><select id=clean><option value=1>Clean reader<option value=0>Original site style</select></div>
+<div><label>Translate</label><select id=translate><option value=off selected>Off (keep original)<option value=auto>Auto (non-EN &rarr; EN)<option value=en>English (en)<option value=hi>Hindi (hi)<option value=es>Spanish (es)</select></div>
 <div id=pxw><label>Browser proxy (needed because of CORS)</label><select id=proxy><option value="https://corsproxy.io/?url=">corsproxy.io<option value="https://api.allorigins.win/raw?url=">allorigins<option value="">None (direct)<option value=custom>Custom...</select></div></div>
 <small id=pxn>Browser mode: a third-party proxy sees the pages you fetch, and some sites will block it. The Android app version has no such limit.</small></details></section>
 <div class=row><button id=zip class=g onclick=getZip() hidden>Download ZIP</button></div>
@@ -63,38 +64,121 @@ async function recover(){if(await probe())return false;setNet(false);while(!stop
 addEventListener('offline',()=>setNet(false));addEventListener('online',async()=>{if(await probe())setNet(true)});
 async function retryNet(fn){let k=0;for(;;){await gate();if(stop)throw new Error('stopped');
   try{return await Promise.race([fn(),stopP.then(()=>{throw new Error('stopped')})])}catch(e){if(!e.net)throw e;if(!await recover()&&++k>=2)throw new Error('Blocked or unreachable (CORS/proxy/site down)')}}}
+// ---------- smart encoding decoder (fixes GB2312/GBK/GB18030 gibberish)
+function normCs(cs){if(!cs)return null;const c=String(cs).trim().toLowerCase().replace(/[^a-z0-9_-]/g,'');
+  if(/^(gb2312|gb_?2312|gbk|x-?gbk|cp936|ms936|chinese|csgb2312|gb18030)$/.test(c))return'gb18030';
+  if(/^(big5|big5-?hkscs|cp950|x-?big5)$/.test(c))return'big5';
+  if(/^(shift_?jis|sjis|x-?sjis|ms932|cp932|windows-?31j)$/.test(c))return'shift_jis';
+  if(/^(euc-?kr|ks_c_5601|cp949|uhc)$/.test(c))return'euc-kr';
+  if(/^(utf-?8|utf8)$/.test(c))return'utf-8';
+  if(/^(iso-?8859-?1|latin1|windows-?1252|cp1252)$/.test(c))return'windows-1252';
+  return c}
+function scoreTxt(t){if(!t)return-1e9;const s=t.slice(0,30000);let r=0,ct=0,cjk=0,pua=0;
+  for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);if(c===0xFFFD)r++;else if(c<9||(c>13&&c<32)||(c>=0x80&&c<=0x9F))ct++;
+    else if((c>=0x4E00&&c<=0x9FFF)||(c>=0x3000&&c<=0x303F))cjk++;else if(c>=0xE000&&c<=0xF8FF)pua++}
+  const l=s.toLowerCase();return cjk*3+(l.includes('<html')||l.includes('<body')?50:0)+(/下一|目录|章节|chapter/.test(l)?80:0)-r*90-ct*30-pua*25}
+function b64ToBytes(b64){const bin=atob(String(b64||'').replace(/\s+/g,''));const out=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out}
+function decodeBytes(bytes,ct){
+  if(!(bytes instanceof Uint8Array))bytes=new Uint8Array(bytes||0);
+  if(!bytes.length)return'';
+  if(bytes.length>=3&&bytes[0]===0xEF&&bytes[1]===0xBB&&bytes[2]===0xBF)return new TextDecoder('utf-8').decode(bytes.subarray(3));
+  let hcs=null;const hm=String(ct||'').match(/charset\s*=\s*["']?([\w-]+)/i);if(hm)hcs=normCs(hm[1]);
+  let head='';for(let i=0;i<Math.min(bytes.length,8192);i++)head+=String.fromCharCode(bytes[i]);
+  const mm=head.match(/<meta[^>]+charset\s*=\s*["']?\s*([\w-]+)/i)||head.match(/<meta[^>]+content\s*=\s*["'][^"']*charset\s*=\s*([\w-]+)/i);
+  const mcs=mm?normCs(mm[1]):null;
+  let high=false;for(let i=0;i<Math.min(bytes.length,65536);i++)if(bytes[i]>=0x80){high=true;break}
+  if(!high)return new TextDecoder('utf-8').decode(bytes);
+  try{const u=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+    if(mcs!=='gb18030'&&hcs!=='gb18030')return u;if(scoreTxt(u)>0)return u}catch{}
+  const cands=[];for(const c of[mcs,hcs,'gb18030','big5','shift_jis','euc-kr','windows-1252','utf-8'])if(c&&!cands.includes(c))cands.push(c);
+  let best='',bSc=-1e9;
+  for(const c of cands){try{const txt=new TextDecoder(c,{fatal:false}).decode(bytes);
+    const sc=scoreTxt(txt)+(c===mcs?25:0)+(c===hcs?15:0);if(sc>bSc){bSc=sc;best=txt}}catch{}}
+  return best||new TextDecoder('utf-8',{fatal:false}).decode(bytes)}
+function detectLang(t){const s=(t||'').slice(0,6000);let cjk=0,kana=0,hangul=0;
+  for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);if(c>=0x4E00&&c<=0x9FFF)cjk++;else if(c>=0x3040&&c<=0x30FF)kana++;else if(c>=0xAC00&&c<=0xD7AF)hangul++}
+  return kana>=15?'ja':hangul>=15?'ko':cjk>=25?'zh-CN':'en'}
 // ---------- network
-const hdr=(ref,bin)=>{const h={'User-Agent':UA,'Accept':bin?'image/avif,image/webp,image/*,*/*;q=0.8':'text/html,application/xhtml+xml,*/*;q=0.8','Accept-Language':'en-US,en;q=0.9'};if(ref)h.Referer=ref;return h};
+const hdr=(ref,bin)=>{const h={'User-Agent':UA,'Accept':bin?'image/avif,image/webp,image/*,*/*;q=0.8':'text/html,application/xhtml+xml,*/*;q=0.8','Accept-Language':'zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7'};if(ref)h.Referer=ref;return h};
 async function http(url,ref,bin,post){
   if(APP){let r;try{const o={url,headers:hdr(ref,bin),responseType:bin?'blob':'text',connectTimeout:15000,readTimeout:30000};r=await(post?H.post({...o,data:''}):H.get(o))}catch(e){e.net=true;throw e}
     if(r.status>=400)throw new Error('HTTP '+r.status);const h={};for(const k in r.headers||{})h[k.toLowerCase()]=r.headers[k];
-    return{data:r.data,url:r.url||url,ct:h['content-type']||''}}
+    const ct=h['content-type']||'';
+    if(bin)return{data:r.data,url:r.url||url,ct};
+    if(typeof r.data==='string'&&/charset\s*=\s*["']?(?:gb2312|gbk|cp936|gb18030)/i.test(r.data.slice(0,4096))){
+      try{const r2=await H.get({url:r.url||url,headers:hdr(ref,true),responseType:'blob',connectTimeout:15000,readTimeout:30000});
+        if(r2.status<400&&r2.data)return{data:decodeBytes(b64ToBytes(r2.data),ct),url:r2.url||r.url||url,ct}}catch{}}
+    return{data:r.data,url:r.url||url,ct}}
   const px=$('proxy').value;let r;try{r=await fetch(px?px+encodeURIComponent(url):url,{cache:'no-store',method:post?'POST':'GET'})}catch(e){e.net=true;throw e}
   if(!r.ok)throw new Error('HTTP '+r.status);
-  if(!bin)return{data:await r.text(),url,ct:r.headers.get('content-type')||''};
-  const b=await r.blob(),d=await new Promise(f=>{const x=new FileReader();x.onload=()=>f(x.result);x.readAsDataURL(b)});
-  return{data:d.split(',')[1]||'',url,ct:b.type}}
+  const ct=r.headers.get('content-type')||'';
+  const buf=await r.arrayBuffer();
+  const u8=new Uint8Array(buf);
+  let b64='';const ch=0x8000;for(let i=0;i<u8.length;i+=ch)b64+=String.fromCharCode.apply(null,u8.subarray(i,i+ch));
+  const rawB64=btoa(b64);
+  if(!bin)return{data:decodeBytes(u8,ct),url:r.url||url,ct};
+  return{data:rawB64,url:r.url||url,ct}}
 async function get(u,ref,bin,tries){let e;for(let i=0;i<tries;i++){try{return await retryNet(()=>http(u,ref,bin))}catch(x){e=x;if(stop||/HTTP (403|404|410)|Blocked/.test(x.message))break;await sleep(1000*(i+1))}}throw e}
 const lim=n=>{let a=0,q=[];return async f=>{if(a>=n)await new Promise(r=>q.push(r));a++;try{return await f()}finally{a--;q.shift()?.()}}},imgLim=lim(8);
-// ---------- next-link detection
+// ---------- built-in Google Translate (post-decode)
+async function trChunk(text,src,tgt){if(!text||!text.trim())return text;
+  const u=`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(src||'auto')}&tl=${encodeURIComponent(tgt)}&dt=t&q=${encodeURIComponent(text)}`;
+  for(let i=0;i<3;i++){await gate();if(stop)return text;try{const r=await fetch(u);if(!r.ok)throw new Error('HTTP '+r.status);
+    const j=await r.json();if(Array.isArray(j)&&Array.isArray(j[0]))return j[0].map(p=>Array.isArray(p)?p[0]:'').join('')}catch{await sleep(900*(i+1))}}return text}
+async function translateDoc(doc,title,tgt){
+  const probe=(doc.body&&doc.body.innerText||'')+' '+(title||'');
+  const src=detectLang(probe);
+  let outT=title;if(title)outT=await trChunk(title,src,tgt).catch(()=>title);
+  const nodes=[];
+  const walk=n=>{for(let c=n.firstChild;c;c=c.nextSibling){if(c.nodeType===3){const raw=c.nodeValue||'';const tr=raw.trim();
+    if(tr.length>=2&&/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u0400-\u04ffa-zA-Z]/.test(tr)&&!n.closest?.('script,style'))nodes.push(c)}
+    else if(c.nodeType===1&&!/^(SCRIPT|STYLE|NOSCRIPT|IFRAME)$/i.test(c.tagName))walk(c)}};
+  if(doc.body)walk(doc.body);
+  let bN=[],bT=[],bL=0;
+  const flush=async()=>{if(!bN.length)return;
+    const res=await trChunk(bT.join('\n\n'),src,tgt).catch(()=>null);
+    if(res){const parts=res.split(/\n{2,}/).map(s=>s.trim()).filter(Boolean);
+      if(parts.length===bN.length){bN.forEach((nd,idx)=>{const orig=nd.nodeValue||'';const lead=(orig.match(/^\s*/)||[''])[0];const trail=(orig.match(/\s*$/)||[''])[0];nd.nodeValue=lead+parts[idx]+trail});bN=[];bT=[];bL=0;await sleep(140);return}}
+    for(const nd of bN){const orig=nd.nodeValue||'';const tr=orig.trim();if(tr.length<=1500){const r2=await trChunk(tr,src,tgt).catch(()=>tr);nd.nodeValue=orig.replace(tr,r2)}}
+    bN=[];bT=[];bL=0;await sleep(140)};
+  for(const nd of nodes){if(stop)break;const tr=(nd.nodeValue||'').trim();if(bL+tr.length+2>1400&&bN.length)await flush();
+    if(tr.length>1500){await flush();const r2=await trChunk(tr.slice(0,2200),src,tgt).catch(()=>tr);nd.nodeValue=(nd.nodeValue||'').replace(tr,r2)}
+    else{bN.push(nd);bT.push(tr);bL+=tr.length+2}}
+  await flush();
+  return outT}
+// ---------- next-link & TOC detection (supports non-sequential IDs + Chinese/JP/KR TOC & Next links)
 const norm=u=>{try{const x=new URL(u);[...x.searchParams.keys()].forEach(k=>/^utm_|^(fbclid|gclid)$/i.test(k)&&x.searchParams.delete(k));return x.protocol+'//'+x.host.toLowerCase()+(x.pathname.replace(/\/+$/,'')||'/')+x.search}catch{return u}};
 const host=u=>new URL(u).host.toLowerCase().replace(/^www\./,'');
-const RX=[/(?<![a-z])(?:chapter|chap|ch|episode|ep|eps|cap|capitulo|c)[-_/. ]?(\d+)/gid,/[-_/](\d+)(?:\.html?|\.php)?\/?$/gd];
+const sameFolder=(a,b)=>{try{const u1=new URL(a),u2=new URL(b);if(host(a)!==host(b))return false;
+  const d1=u1.pathname.replace(/[^/]*\/?$/,''),d2=u2.pathname.replace(/[^/]*\/?$/,'');return d1===d2&&d1!=='/'}catch{return false}};
+const isIdxUrl=u=>{try{const p=new URL(u).pathname.toLowerCase();
+  return/\/(index|toc|contents?|list|catalog|menu)(\.html?|\.php)?$/i.test(p)||p.endsWith('/')||/^\/bookinfo\//i.test(p)}catch{return false}};
+const RX=[/(?<![a-z])(?:chapter|chap|ch|episode|ep|eps|cap|capitulo|c)[-_/. ]?(\d+)/gid,/[-_/](\d+)(?:_\d+)?(?:\.html?|\.php)?\/?$/gd];
 function chap(p){for(const rx of RX){const ms=[...p.matchAll(rx)];if(ms.length){const m=ms.at(-1),[a,b]=m.indices[1];return[p.slice(0,a),+m[1],p.slice(b)]}}}
-const NEXT=/next|nxt|siguiente|suivant|weiter|pr[oó]ximo|下一|次|다음|[›»→▶➡❯]|>>/i,PREV=/prev|anterior|上一|이전|[‹«←◀]|<<|\bback\b/i;
+const NEXT=/下一[章页頁回节節话話]|下[章页頁]|后一[章页頁]|次へ|次の[話章ページ]|다음\s*화?|next|nxt|siguiente|suivant|weiter|pr[oó]ximo|[›»→▶➡❯]|>>/i;
+const PREV=/上一[章页頁回节節话話]|上[章页頁]|前一[章页頁]|前へ|前の[話章ページ]|이전|prev|previous|anterior|pr[eé]c[eé]dent|\bback\b|[‹«←◀]|<</i;
+const TOC_RX=/目录|目錄|章节目录|章節目錄|返回目录|返回目錄|返回书目|返回書目|书目|書目|章节列表|章節列表|全部章节|书页|書頁|目次|목록|목차|chapter\s*list|all\s*chapters|table\s*of\s*contents|\bindex\b|\btoc\b|contents|novel\s*info|manga\s*info|series|details?\b|catalog/i;
+function jsNavVars(scripts){const out={next:[],prev:[],index:[]};const all=(scripts||[]).filter(s=>s&&s.length<250000).join('\n');
+  for(const m of all.matchAll(/(?:var|let|const)?\s*["']?(?:next[_-]?(?:page|chapter|chap|url|link)|nextpage|nexturl|url_next|chapter_next)["']?\s*[:=]\s*["']([^"'\r\n]{1,300})["']/gi))out.next.push(m[1]);
+  for(const m of all.matchAll(/(?:var|let|const)?\s*["']?(?:prev(?:iew)?[_-]?(?:page|chapter|chap|url|link)|prevpage|url_prev)["']?\s*[:=]\s*["']([^"'\r\n]{1,300})["']/gi))out.prev.push(m[1]);
+  for(const m of all.matchAll(/(?:var|let|const)?\s*["']?(?:index[_-]?(?:page|url|link)|indexpage|book[_-]?url|toc[_-]?url|url_index|chapter_list)["']?\s*[:=]\s*["']([^"'\r\n]{1,300})["']/gi))out.index.push(m[1]);
+  return out}
 function findNext(doc,url,seen,scripts){
-  const cur=chap(new URL(url).pathname),c={};
-  const add=(h,s)=>{h=(h||'').trim().replace(/\\\//g,'/');if(!h||h[0]=='#'||/^(javascript|mailto|tel|data:)/i.test(h))return;let u;try{u=new URL(h,url)}catch{return}
-    if(!/^https?:$/.test(u.protocol)||host(u.href)!=host(url))return;const k=norm(u.href);if(k==norm(url)||seen.has(k))return;
-    const x=chap(u.pathname);if(cur&&x&&x[0]==cur[0]){if(x[1]<=cur[1])return;s+=x[1]==cur[1]+1?60:-20}
+  const cur=chap(new URL(url).pathname),c={},sv=jsNavVars(scripts);
+  const prevSet=new Set(sv.prev.map(h=>abs(h,url)).filter(Boolean).map(norm));
+  const add=(h,s,explicit=false)=>{h=(h||'').trim().replace(/\\\//g,'/');if(!h||h[0]=='#'||/^(javascript|mailto|tel|data:)/i.test(h))return;let u;try{u=new URL(h,url)}catch{return}
+    if(!/^https?:$/.test(u.protocol)||host(u.href)!=host(url))return;const k=norm(u.href);if(k==norm(url)||seen.has(k)||prevSet.has(k)||isIdxUrl(u.href))return;
+    const x=chap(u.pathname);if(cur&&x&&x[0]==cur[0]){if(x[1]==cur[1]+1)s+=55;else if(x[1]>cur[1])s+=25;else if(x[1]<cur[1]&&!explicit)return;else if(x[1]==cur[1]&&!/_\d+\.html?$/i.test(u.href))return}
+    else if(sameFolder(u.href,url)&&explicit)s+=25;
     if(s>0&&s>(c[k]?.[0]||0))c[k]=[s,u.href]};
-  const rl=doc.querySelector('link[rel~=next]');add(rl&&rl.getAttribute('href'),100);
-  doc.querySelectorAll('a[href]').forEach(a=>{const at=['class','id','title','aria-label','rel'].map(n=>a.getAttribute(n)||'').join(' '),t=a.textContent.trim().replace(/\s+/g,' ').slice(0,30);
-    if(PREV.test(t)||/prev|disabled/i.test(at))return;
-    add(a.getAttribute('href'),/next/i.test(a.getAttribute('rel')||'')?100:NEXT.test(t)?55:/next|nxt/i.test(at)?50:0)});
-  for(const sc of scripts)for(const m of sc.matchAll(/["']?next[_-]?(?:chapter|chap|page)?[_-]?(?:url|link)?["']?\s*[:=]\s*["']([^"']{4,300})["']/gi))add(m[1],50);
+  const rl=doc.querySelector('link[rel~=next]');add(rl&&rl.getAttribute('href'),100,true);
+  sv.next.forEach(h=>add(h,85,true));
+  doc.querySelectorAll('a[href]').forEach(a=>{const at=['class','id','title','aria-label','rel'].map(n=>a.getAttribute(n)||'').join(' '),t=a.textContent.trim().replace(/\s+/g,' ').slice(0,35);
+    if(PREV.test(t)||/\bprev\b|disabled/i.test(at))return;if(TOC_RX.test(t)&&!NEXT.test(t))return;
+    add(a.getAttribute('href'),/\bnext\b/i.test(a.getAttribute('rel')||'')?100:NEXT.test(t)?80:/\bnext\b|nxt|nextpage|xiayizhang/i.test(at)?60:0,NEXT.test(t)||/\bnext\b/i.test(at))});
   const out=Object.values(c).sort((a,b)=>b[0]-a[0]).map(v=>v[1]).slice(0,3);
-  return{c:out,p:cur?new URL(url).origin+cur[0]+(cur[1]+1)+cur[2]:null}}
+  return{c:out,p:(cur&&!out.length)?new URL(url).origin+cur[0]+(cur[1]+1)+cur[2]:null}}
 let idx;
 const ICSS=`:root{--bg:#F6F7FE;--s1:#fff;--tx:#1B1F3B;--mu:#5A6090;--bd:rgba(0,0,0,.1);--ac:#4F46E5;--on:#fff}
 @media(prefers-color-scheme:dark){:root{--bg:#0E1021;--s1:#171A33;--tx:#E8EAF6;--mu:#9AA3C7;--bd:rgba(255,255,255,.1);--ac:#8B93FF;--on:#0B0D1F}}
@@ -106,35 +190,46 @@ h1{margin:6px 0;font:700 30px/1.2 Georgia,"Iowan Old Style",serif}.m{color:var(-
 #q{width:100%;margin:20px 0 12px;padding:13px 15px;border-radius:12px;border:1px solid var(--bd);background:var(--s1);color:var(--tx);font:inherit;outline:0}#q:focus{border-color:var(--ac)}
 .ch{display:flex;gap:14px;align-items:center;padding:12px 14px;margin-bottom:8px;border:1px solid var(--bd);border-radius:14px;background:var(--s1);color:var(--tx);text-decoration:none;transition:.15s}
 .ch:hover{border-color:var(--ac);transform:translateY(-1px)}.ch b{min-width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:var(--bg);color:var(--ac);font-size:14px}.ch span{flex:1}`;
-const bookTitle=(t,h)=>{const r=(t||'').replace(/\s*[-–—|:]\s*(chapter|chap|ch|episode|ep)\b.*$/i,'').trim();return r&&!/^(chapter|chap|ch|episode|ep)\b/i.test(r)?r:h};
+const bookTitle=(t,h)=>{const r=(t||'').replace(/\s*[-–—|:]\s*(chapter|chap|ch|episode|ep)\b.*$/i,'').replace(/[\s\-_|—–]+(?:飘天文学网?|piaotia\.com|最新章节.*|全文阅读.*)$/i,'').trim();return r&&!/^(chapter|chap|ch|episode|ep)\b/i.test(r)?r:h};
 const shortT=(t,b,n)=>(t||'').replace(b,'').replace(/^[\s\-–—|:]+/,'').replace(/[\s\-–—|]+[\w.-]+\.(com|net|org|io|me|app|co|xyz)\s*$/i,'').trim()||'Chapter '+n;
 function indexPage(done,url){const h=host(url),bt=bookTitle(done[0]&&done[0].title,h);
   return`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>${esc(bt)}</title><style>${ICSS}</style><div class=w><div class=hero><div class=m>${esc(h)}</div><h1>${esc(bt)}</h1><div class=m>${done.length} chapters &middot; saved ${new Date().toLocaleDateString()}</div>${done[0]?`<a class=go href="${encodeURIComponent(done[0].file)}">Start reading</a>`:''}</div><input id=q placeholder="Search chapters"><div>${done.map(i=>`<a class=ch href="${encodeURIComponent(i.file)}"><b>${i.n}</b><span>${esc(shortT(i.title,bt,i.n))}</span></a>`).join('')}</div></div><script>document.getElementById('q').oninput=e=>{const v=e.target.value.toLowerCase();document.querySelectorAll('.ch').forEach(a=>a.style.display=a.textContent.toLowerCase().includes(v)?'':'none')}<\/script>`}
-// ---------- real chapter list ("index"): used when a page has no usable Next link (missing chapters, disabled button)
-function chLinks(d,base,url,cur){const o={},pb=url.replace(/[^/]*\/?$/,'');   // pb = series folder, for <option value="chapter-5">
-  d.querySelectorAll('a[href],option').forEach(e=>{const raw=['href','data-redirect','data-href','data-url','value'].map(k=>e.getAttribute(k)).filter(Boolean);
-    for(const h of raw)for(const b of[base,pb]){const u=abs(h,b);if(!u||host(u)!=host(url))continue;const x=chap(new URL(u).pathname);if(x&&x[0]==cur[0]){o[norm(u)]={u,n:x[1]};return}}});
-  return Object.values(o)}
-function pageIdx(doc,url){if(idx&&idx.length)return;const cur=chap(new URL(url).pathname);if(!cur)return;   // full chapter list already inside the page
-  const L=chLinks(doc,url,url,cur).sort((a,b)=>a.n-b.n);
-  if(L.length>=3&&L.some(x=>x.n<=cur[1])&&(L[0].n<=2||L.length>=30)){idx=L;log('Chapter list found on the page ('+L.length+' chapters)')}}
-function indexCands(doc,url,cur){const out=[],add=h=>{const u=abs(h,url);if(!u||host(u)!=host(url)||norm(u)==norm(url)||out.includes(u))return;const x=chap(new URL(u).pathname);if(x&&x[0]==cur[0])return;out.push(u)};
+// ---------- real chapter list ("index"): preserves DOM order & supports non-sequential IDs
+function chLinks(d,base,url,cur){const pb=url.replace(/[^/]*\/?$/,''),raw=[];
+  d.querySelectorAll('a[href],option').forEach(e=>{const list=['href','data-redirect','data-href','data-url','value'].map(k=>e.getAttribute(k)).filter(Boolean);
+    for(const h of list)for(const b of[base,pb]){const u=abs(h,b);if(!u||host(u)!=host(url)||isIdxUrl(u))continue;
+      const x=chap(new URL(u).pathname);
+      if((cur&&x&&x[0]==cur[0])||(sameFolder(u,url)&&/\d+(?:_\d+)?\.html?$/i.test(new URL(u).pathname))){raw.push({u,n:x?x[1]:null});return}}});
+  if(raw.length<3)return[];
+  const last=new Map();raw.forEach((it,i)=>last.set(norm(it.u),i));
+  let dedup=raw.filter((it,i)=>last.get(norm(it.u))===i);
+  let up=0,dn=0;for(let i=1;i<dedup.length;i++){const a=dedup[i-1].n,b=dedup[i].n;if(a!==null&&b!==null&&a!==b){if(b>a)up++;else dn++}}
+  if(dn>up*3&&dn>=3)dedup=dedup.reverse();
+  return dedup}
+function okToc(L,url,cur){if(L.length<3)return false;const rn=norm(url);return L.some(x=>norm(x.u)===rn)||!!(cur&&L.some(x=>x.n!==null&&x.n<=cur[1]))}
+function pageIdx(doc,url,scripts){if(idx&&idx.length)return;const cur=chap(new URL(url).pathname);
+  const L=chLinks(doc,url,url,cur);if(okToc(L,url,cur)&&(L.length>=15||(L[0].n!==null&&L[0].n<=2))){idx=L;log('Chapter list found on the page ('+L.length+' chapters)')}}
+function indexCands(doc,url,cur,scripts){const out=[],add=h=>{const u=abs((h||'').trim().replace(/\\\//g,'/'),url);if(!u||host(u)!=host(url)||norm(u)==norm(url)||out.includes(u))return;const x=chap(new URL(u).pathname);if(!isIdxUrl(u)&&cur&&x&&x[0]==cur[0])return;out.push(u)};
+  jsNavVars(scripts).index.forEach(add);
   [...doc.querySelectorAll('.breadcrumb a,[itemtype*=Breadcrumb] a')].reverse().forEach(a=>add(a.getAttribute('href')));
-  doc.querySelectorAll('a[href]').forEach(a=>{const t=(a.textContent+' '+(a.title||'')+' '+(a.className||'')).slice(0,90);if(/chapter\s*list|all\s*chapters|table of contents|\bindex\b|\btoc\b|contents|novel\s*info|manga\s*info|series|details?\b/i.test(t)&&!/next|prev/i.test(t))add(a.getAttribute('href'))});
-  const p=new URL(url),b=p.origin+cur[0];
-  [p.origin+p.pathname.replace(/\/[^/]*\/?$/,'/'),b.replace(/[-_]?(chapter|chap|ch|episode|ep)?[-_/. ]*$/i,'')+'/',b.replace(/[-_/. ]+$/,'')+cur[2]].forEach(add);
-  return out.slice(0,5)}
-async function getIdx(doc,url){if(idx!==undefined)return idx;
-  const cur=chap(new URL(url).pathname);if(!cur)return idx=null;
-  const ok=L=>L.length>=3&&L.some(x=>x.n<=cur[1]);let L=chLinks(doc,url,url,cur);   // a full list always contains earlier chapters; "latest chapters" widgets don't
-  if(!ok(L))for(const c of indexCands(doc,url,cur)){
+  doc.querySelectorAll('a[href]').forEach(a=>{const t=(a.textContent+' '+(a.title||'')+' '+(a.className||'')).slice(0,90);if(TOC_RX.test(t)&&!NEXT.test(a.textContent)&&!PREV.test(a.textContent))add(a.getAttribute('href'))});
+  const p=new URL(url),dir=p.pathname.replace(/[^/]*\/?$/,'');
+  if(dir&&dir!=='/'){add(p.origin+dir+'index.html');add(p.origin+dir)}
+  if(cur){const b=p.origin+cur[0];[b.replace(/[-_]?(chapter|chap|ch|episode|ep)?[-_/. ]*$/i,'')+'/',b.replace(/[-_/. ]+$/,'')+cur[2]].forEach(add)}
+  return out.slice(0,6)}
+async function getIdx(doc,url,scripts){if(idx!==undefined)return idx;
+  const cur=chap(new URL(url).pathname);let L=chLinks(doc,url,url,cur);
+  if(!okToc(L,url,cur))for(const c of indexCands(doc,url,cur,scripts)){
     try{const r=await get(c,url,false,2);L=chLinks(new DOMParser().parseFromString(r.data,'text/html'),r.url,url,cur);
-      if(!ok(L)){try{const r2=await retryNet(()=>http(c.replace(/\/?$/,'/')+'ajax/chapters/',c,false,true));L=chLinks(new DOMParser().parseFromString(r2.data,'text/html'),c,url,cur)}catch{}}
-      if(ok(L)){log('Chapter list found ('+L.length+' chapters)');break}}catch{}}
-  return idx=ok(L)?L.sort((a,b)=>a.n-b.n):null}
-async function viaIndex(ctx,seen){const L=await getIdx(ctx.doc,ctx.url),cur=chap(new URL(ctx.url).pathname);if(!L||!cur)return[];return L.filter(x=>x.n>cur[1]&&!seen.has(norm(x.u))).slice(0,2).map(x=>x.u)}
+      if(!okToc(L,url,cur)){try{const r2=await retryNet(()=>http(c.replace(/\/?$/,'/')+'ajax/chapters/',c,false,true));L=chLinks(new DOMParser().parseFromString(r2.data,'text/html'),c,url,cur)}catch{}}
+      if(okToc(L,url,cur)){log('Chapter list found ('+L.length+' chapters)');break}}catch{}}
+  return idx=okToc(L,url,cur)?L:null}
+function nextFromToc(L,url,seen){if(!L||!L.length)return[];const rn=norm(url);const i=L.findIndex(x=>norm(x.u)===rn);
+  if(i>=0)return L.slice(i+1).filter(x=>!seen.has(norm(x.u))).slice(0,3).map(x=>x.u);
+  const cur=chap(new URL(url).pathname);return cur?L.filter(x=>x.n!==null&&x.n>cur[1]&&!seen.has(norm(x.u))).slice(0,3).map(x=>x.u):[]}
+async function viaIndex(ctx,seen){const L=await getIdx(ctx.doc,ctx.url,ctx.scripts);return nextFromToc(L,ctx.url,seen)}
 // ---------- page building
-const nameOf=it=>String(it.n).padStart(3,'0')+'_'+((it.title||it.url.split('/').filter(Boolean).pop()||'page').replace(/[^\p{L}\p{N}\-]+/gu,'_').replace(/^_|_$/g,'').slice(0,50)||'page')+'.html';
+const nameOf=it=>String(it.n).padStart(3,'0')+'_'+((it.title||it.url.split('/').filter(Boolean).pop()||'page').replace(/[^A-Za-z0-9\-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,50)||'chapter')+'.html';
 const NB='display:inline-block;padding:8px 16px;border-radius:10px;background:#8B93FF;color:#0B0D1F;text-decoration:none;font:700 14px system-ui',
 KEYS="<script>addEventListener('keydown',e=>{const a=document.getElementById(e.key=='ArrowRight'?'ng-n':e.key=='ArrowLeft'?'ng-p':'-');a&&location.assign(a.href)})<\\/script>";
 const LAZY=['data-src','data-lazy-src','data-original','data-cfsrc','data-lazy','data-url','data-echo','data-img','src'],EXT=/\.(?:jpe?g|png|webp|avif|gif)(?:[?#]|$)/i;
@@ -147,8 +242,9 @@ const sniff=b=>b.startsWith('/9j/')?'image/jpeg':b.startsWith('iVBOR')?'image/pn
 async function grab(u,ref){for(const r of[ref,new URL(ref).origin+'/',null])for(let i=0;i<2;i++){if(stop)return null;
   try{const x=await retryNet(()=>http(u,r,true)),t=x.ct.split(';')[0].trim().toLowerCase(),m=t.startsWith('image/')?t:sniff(x.data);if(m&&x.data.length>130)return`data:${m};base64,${x.data}`}catch(e){}
   await sleep(600)}return null}
-async function build(html,url,mode,clean,map,P,N){
-  const doc=new DOMParser().parseFromString(html,'text/html'),scripts=[...doc.querySelectorAll('script')].map(s=>s.textContent);
+async function build(html,url,mode,clean,trMode,map,P,N,rawTitle){
+  const cleanHtml=String(html||'').replace(/<meta\b[^>]*(?:charset|http-equiv\s*=\s*["']?content-type)["']?[^>]*>/gi,'');
+  const doc=new DOMParser().parseFromString(cleanHtml,'text/html'),scripts=[...doc.querySelectorAll('script')].map(s=>s.textContent);
   doc.querySelectorAll('noscript').forEach(n=>n.querySelector('img')?n.replaceWith(...n.childNodes):n.remove());
   doc.querySelectorAll('script,iframe,ins.adsbygoogle,base'+(clean?',link[rel~=stylesheet],style':'')).forEach(n=>n.remove());
   doc.querySelectorAll('*').forEach(e=>[...e.attributes].forEach(a=>/^on/i.test(a.name)&&e.removeAttribute(a.name)));
@@ -160,7 +256,7 @@ async function build(html,url,mode,clean,map,P,N){
   extra.forEach(u=>{const i=doc.createElement('img');i.setAttribute('src',u);doc.body.append(i)});
   let list=[...doc.querySelectorAll('img')].map(i=>[i,imgUrl(i,url)]);
   const junk=/gravatar|avatar|logo|banner|favicon|emoji|sprite|pixel|doubleclick|googlesyndication|pubadx|infolinks|adserver|\/ads?\/|\bad[sx]?[-_.]/i,dirOf=u=>u.replace(/[?#].*$/,'').replace(/\/[^/]*$/,''),cnt={};
-  list.forEach(([i,u])=>{if(u&&!junk.test(u))cnt[dirOf(u)]=(cnt[dirOf(u)]||0)+1});   // the chapter pages share one folder; ads/avatars don't
+  list.forEach(([i,u])=>{if(u&&!junk.test(u))cnt[dirOf(u)]=(cnt[dirOf(u)]||0)+1});
   const mx=Math.max(0,...Object.values(cnt)),keep=new Set(Object.keys(cnt).filter(d=>cnt[d]==mx||(cnt[d]>=3&&cnt[d]>=mx/2)));
   list=list.filter(([i,u])=>{if(!u)return true;if(junk.test(u)||(mx>=3&&!keep.has(dirOf(u)))){i.remove();return false}return true});
   const todo=[...new Set(list.map(x=>x[1]).filter(Boolean))],data={};
@@ -170,14 +266,18 @@ async function build(html,url,mode,clean,map,P,N){
   for(const[i,u]of list){if(!u)continue;if(mode=='skip'||i.getAttribute('width')=='1'||i.getAttribute('height')=='1'){i.remove();continue}
     const alt=i.getAttribute('alt')||'';[...i.attributes].forEach(a=>i.removeAttribute(a.name));i.setAttribute('src',data[u]||u);i.setAttribute('alt',alt)}
   const css='img{max-width:100%;height:auto;display:block;margin:0 auto}'+(clean?'body{max-width:900px;margin:0 auto;padding:12px;font:18px/1.7 system-ui,serif;background:#fff;color:#111}':'');
-  // links: chapters we saved point to the local files, everything else becomes an absolute web link
+  let finalTitle=rawTitle||'';
+  if(trMode&&trMode!=='off'){
+    const lang=detectLang((doc.body&&doc.body.innerText||'')+' '+finalTitle);
+    if(trMode!=='auto'||lang!=='en')finalTitle=await translateDoc(doc,finalTitle,trMode==='auto'?'en':trMode);
+  }
   doc.querySelectorAll('a[href]').forEach(a=>{const h=a.getAttribute('href'),u=abs(h,url);if(!u||h[0]=='#'||/^(javascript|mailto|tel):/i.test(h))return;const f=map[norm(u)];a.setAttribute('href',f?encodeURIComponent(f):u);a.removeAttribute('target')});
   doc.querySelectorAll('link[href]').forEach(l=>{const u=abs(l.getAttribute('href'),url);u&&l.setAttribute('href',u)});
   const btn=(h,t,id)=>h?`<a ${id?'id='+id+' ':''}href="${encodeURIComponent(h)}" style="${NB}">${t}</a>`:`<span style="${NB};opacity:.35">${t}</span>`,
   nav=top=>`<div id=ngnav${top?'':'2'} style="${top?'position:sticky;top:0;z-index:99999;':''}display:flex;justify-content:space-between;gap:8px;padding:8px;background:#0E1021;border-bottom:1px solid rgba(255,255,255,.12);text-align:center">${btn(P,'&lsaquo; Prev',top&&'ng-p')}${btn('index.html','&#9776; Index')}${btn(N,'Next &rsaquo;',top&&'ng-n')}</div>`;
   doc.body.insertAdjacentHTML('afterbegin',nav(true));doc.body.insertAdjacentHTML('beforeend',nav(false)+KEYS);
   doc.head.insertAdjacentHTML('afterbegin',`<meta charset="utf-8"><style>${css}</style>`);
-  return['<!doctype html>'+doc.documentElement.outerHTML,todo.length,bad]}
+  return['<!doctype html>'+doc.documentElement.outerHTML,todo.length,bad,finalTitle]}
 // ---------- saving (app: Documents folder, browser: memory + ZIP)
 async function save(path,s){const N=1500000;let i=0,first=true;
   while(i<s.length||first){let e=Math.min(i+N,s.length);if(e<s.length&&(s.charCodeAt(e)&0xFC00)==0xDC00)e--;
@@ -192,14 +292,15 @@ function zip(files){const enc=new TextEncoder(),parts=[],cen=[];let off=0;
   return new Blob([...parts,...cen,z.buffer],{type:'application/zip'})}
 function dl(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4e4)}
 const getZip=()=>dl((folder||'novelgrab')+'.zip',zip(mem));
-let sq=Promise.resolve();   // one file write at a time; queued writes are dropped the moment Stop is pressed
+let sq=Promise.resolve();
 const qsave=(path,s)=>{const p=sq.then(()=>stop?Promise.reject(new Error('stopped')):save(path,s));sq=p.catch(()=>{});return p};
 let mq=Promise.resolve();
 const saveMan=()=>APP?(mq=mq.then(()=>save(`NovelGrab/${folder}/manifest.json`,JSON.stringify(items.filter(i=>i.file).map(i=>({n:i.n,title:i.title,url:i.url,file:i.file,keys:i.keys,note:i.note}))))).catch(()=>{})):0;
-async function work(it,html,url,mode,clean,prev){
+async function work(it,html,url,mode,clean,trMode,prev){
   try{const nx=await it.nextP,map={},P=prev&&nameOf(prev),N=nx&&nameOf(nx);
     if(prev)prev.keys.forEach(k=>map[k]=P);if(nx)nx.keys.forEach(k=>map[k]=N);
-    const[out,ni,bad]=await build(html,url,mode,clean,map,P,N);
+    const[out,ni,bad,finalTitle]=await build(html,url,mode,clean,trMode,map,P,N,it.title);
+    if(finalTitle)it.title=finalTitle;
     const name=nameOf(it);
     if(stop){it.st='stopped';draw();return}
     if(APP)await qsave(`NovelGrab/${it.dir}/${name}`,out);else{mem[name]=out;if($('auto').checked)dl(name,new Blob([out],{type:'text/html'}))}
@@ -209,28 +310,31 @@ async function work(it,html,url,mode,clean,prev){
 // ---------- crawl
 async function start(){
   let url=$('u').value.trim().replace(/^["']|["']$/g,'');if(!url)return;if(!/^https?:\/\//i.test(url))url='https://'+url;
-  const limit=+$('limit').value||0,workers=+$('workers').value,delay=+$('delay').value||0,mode=$('images').value,clean=$('clean').value=='1';
+  const limit=+$('limit').value||0,workers=+$('workers').value,delay=+$('delay').value||0,mode=$('images').value,clean=$('clean').value=='1',trMode=$('translate').value;
   items=[];logs=[];mem={};stop=false;paused=false;run=true;stopP=new Promise(f=>stopRes=f);$('go').hidden=true;$('pb').hidden=$('sb').hidden=false;$('pb').textContent='Pause';$('sb').disabled=false;$('sb').textContent='Stop';
   folder=host(url).replace(/\./g,'-')+'_'+new Date().toISOString().slice(0,16).replace(/\D/g,'');
   let wl;try{wl=await navigator.wakeLock.request('screen')}catch{}
   if(APP)try{await FS.requestPermissions()}catch{}
-  if(BG)try{await BG.start({text:'Starting download...'});if(!localStorage.ngBat){localStorage.ngBat=1;BG.battery()}}catch{}   // keep running in the background
+  if(BG)try{await BG.start({text:'Starting download...'});if(!localStorage.ngBat){localStorage.ngBat=1;BG.battery()}}catch{}
   const seen=new Set(),pending=new Set();let queue=[{u:url}],n=0,prev=null,ctx=null;idx=undefined;
   try{while(!stop&&(!limit||n<limit)){
     await gate();if(stop)break;
     if(!queue.length){queue=ctx?(await viaIndex(ctx,seen)).map(u=>({u})):[];if(!queue.length){if(n)log('Reached the end of the chapter list.');break}log('No next link - continuing from the chapter list')}
     const q=queue.shift(),u=q.u;
-    if(q.p){const L=ctx&&await getIdx(ctx.doc,ctx.url);if(L&&!L.some(x=>norm(x.u)==norm(u)))continue}   // guessed URL: only trust it if the chapter list has it
+    if(q.p){const L=ctx&&await getIdx(ctx.doc,ctx.url,ctx.scripts);if(L&&!L.some(x=>norm(x.u)==norm(u)))continue}
     let r;
-    try{r=await get(u,null,false,n?2:3)}catch(e){if(stop)break;seen.add(norm(u));log('Could not open '+u+' ('+e.message+')');if(!n)break;continue}
-    if(ctx){const c0=chap(new URL(ctx.url).pathname),x=chap(new URL(r.url).pathname);if(c0&&(!x||(x[0]==c0[0]&&x[1]<=c0[1]))){seen.add(norm(u));seen.add(norm(r.url));log('Skipped '+u+' (not the next chapter)');continue}}
+    try{r=await get(u,ctx&&ctx.url||null,false,n?2:3)}catch(e){if(stop)break;seen.add(norm(u));log('Could not open '+u+' ('+e.message+')');if(!n)break;continue}
+    if(ctx&&isIdxUrl(r.url)){seen.add(norm(u));seen.add(norm(r.url));log('Skipped '+u+' (redirected to index/TOC)');continue}
     seen.add(norm(u));seen.add(norm(r.url));n++;
     const doc=new DOMParser().parseFromString(r.data,'text/html'),scripts=[...doc.querySelectorAll('script')].map(s=>s.textContent);
     const it={n,url:r.url,dir:folder,title:(doc.title||'').trim().replace(/\s+/g,' '),file:'',st:'working',keys:[norm(u),norm(r.url)]};it.nextP=new Promise(f=>it.setNext=f);const pv=prev;if(pv)pv.setNext(it);prev=it;items.push(it);log('Found #'+n+'  '+r.url);
     while(pending.size>=workers&&!stop)await Promise.race([...pending,stopP]);
-    const p=work(it,r.data,r.url,mode,clean,pv).finally(()=>pending.delete(p));pending.add(p);
-    ctx={doc,url:r.url};pageIdx(doc,r.url);const last=limit&&n>=limit,nx=last?{c:[],p:null}:findNext(doc,r.url,seen,scripts),cx=chap(new URL(r.url).pathname);
-    queue=last?[]:idx&&idx.length?idx.filter(x=>cx&&x.n>cx[1]&&!seen.has(norm(x.u))).slice(0,3).map(x=>({u:x.u})):[...nx.c.map(u=>({u})),...(nx.p?[{u:nx.p,p:1}]:[])];
+    const p=work(it,r.data,r.url,mode,clean,trMode,pv).finally(()=>pending.delete(p));pending.add(p);
+    ctx={doc,url:r.url,scripts};pageIdx(doc,r.url,scripts);
+    if(n===1&&!idx)await getIdx(doc,r.url,scripts);
+    const last=limit&&n>=limit,nx=last?{c:[],p:null}:findNext(doc,r.url,seen,scripts),cx=chap(new URL(r.url).pathname);
+    const tocN=idx&&idx.length?nextFromToc(idx,r.url,seen):[];
+    queue=last?[]:tocN.length?tocN.map(u=>({u})):[...nx.c.map(u=>({u})),...(nx.p?[{u:nx.p,p:1}]:[])];
     await nap(delay*1000)}
   }catch(e){log('Error: '+e.message)}
   prev&&prev.setNext(null);
@@ -266,8 +370,7 @@ async function showLib(){let r;try{r=await FS.readdir({path:'NovelGrab',director
     try{const m=JSON.parse((await FS.readFile({path:`NovelGrab/${d}/manifest.json`,directory:'DOCUMENTS',encoding:'utf8'})).data);t=(m[0]&&m[0].title||d)+'  ('+m.length+' chapters)'}catch{}
     return`<div class=r data-b="${esc(d)}"><span>${esc(t)}</span><em class=ok>open</em></div>`}));
   $('lib').innerHTML=rows.join('')||'<p>No downloads yet.</p>'}
-$('lib').onclick=async e=>{const r=e.target.closest('[data-b]');if(!r)r
-  turn;const d=r.dataset.b;
+$('lib').onclick=async e=>{const r=e.target.closest('[data-b]');if(!r)return;const d=r.dataset.b;
   try{const m=JSON.parse((await FS.readFile({path:`NovelGrab/${d}/manifest.json`,directory:'DOCUMENTS',encoding:'utf8'})).data);items=m.map(i=>({...i,dir:d,st:'done'}));folder=d;run=false;$('lib').innerHTML='';draw();scrollTo(0,$('rows').offsetTop)}catch(x){log('Cannot open: '+x.message)}};
 const nav=d=>openR(cur+d);
 if(!navigator.onLine)setNet(false);draw();
